@@ -2,164 +2,64 @@
 using Dojinho.Domain;
 using Dojinho.Domain.BaseCliente;
 using Dojinho.Domain.FitcarAutorizador;
-using Dojinho.Domain.Icode;
 using Dojinho.Services.Interfaces.BaseCliente;
 using Dojinho.Services.Interfaces.Icode;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.RegularExpressions;
+using System.Diagnostics.CodeAnalysis;
 
 namespace Dojinho.Services.BaseCliente
 {
-    public class CondutorService
+    public class CondutorService : ICondutorService
     {
-        private readonly ICondutorRepository _condutorRepository;
         private readonly IPermissaoXClienteService _permissaoXClienteService;
-        private readonly IVeiculoService _veiculoService;
+        private readonly SenhaCondutorService _senhaService;
+        private readonly CnhCondutorService _cnhService;
+        private readonly IntervaloCondutorService _intervaloService;
 
-        public CondutorService(ICondutorRepository condutorRepository, 
-                               IPermissaoXClienteService permissaoXClienteService, 
+        public CondutorService(ICondutorRepository condutorRepository,
+                               IPermissaoXClienteService permissaoXClienteService,
                                IVeiculoService veiculoService)
         {
-            _condutorRepository = condutorRepository;
             _permissaoXClienteService = permissaoXClienteService;
-            _veiculoService = veiculoService;
+            _senhaService = new SenhaCondutorService(condutorRepository);
+            _cnhService = new CnhCondutorService();
+            _intervaloService = new IntervaloCondutorService(veiculoService);
         }
 
-        public ERetorno ValidarCondutor(Condutor condutor, string senha, string bancoCliente, string descricaoEntrada, int codigoCliente, Veiculo veiculo, Requisicao requisicao)
-        {            
-            var permissao = _permissaoXClienteService.ObterPermissao(codigoCliente, Permissao.MenuRestricao);
+        public ERetorno ValidarCondutor(ValidarCondutorRequisicao requisicao)
+        {
+            var permissaoMenuRestricao = _permissaoXClienteService.ObterPermissao(requisicao.CodigoCliente, Permissao.MenuRestricao);
+            var condutor = requisicao.Condutor;
 
-            if (condutor == null)
+            if (!ValidarCondutorExiste(condutor))
                 return ERetorno.CondutorNaoLocalizado;
 
-            if (condutor.status)
-            {
-                if (senha == "998877" && descricaoEntrada == "MANUAL")
-                {
+            if (!condutor.status)
+                return ERetorno.CondutorBloqueado;
 
-                    return VerificaCNHCondutor(condutor, permissao, bancoCliente, requisicao);
-                }
-                else
-                {
-                    if (!string.IsNullOrEmpty(condutor.Senha))
-                    {
-                        if (ValidaSenha(condutor, senha, descricaoEntrada))
-                        {
-                            //Controle de Intervalo em minutos
-                            if (condutor.IntervaloAbastecimento != 0)
-                            {
-                                // Verificar se o condutor tem um abastecimento anterior, caso tenha verificar se o intervalo já foi excedido para liberar um novo abastecimento
-                                if (condutor.UltimoAbastecimento != -1)
-                                {
-                                    if (condutor.UltimoAbastecimento < condutor.IntervaloAbastecimento)
-                                    {
-                                        // Verificar se o tipo de combustível é diferente de 4 (Flex), caso seja diferente, verificar a flag liberaVeiculo para liberar ou não um novo abastecimento
-                                        if (veiculo.tipocomb_veiculo != 4)
-                                        {
-                                            if (veiculo.liberaVeiculo == 0)
-                                            {
-                                                return ERetorno.TempoIntervaloCondutorExcedido;
-                                            }
-                                            else
-                                            {
-                                                _veiculoService.AtualizarFlagLiberaVeiculo(veiculo, bancoCliente);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+            var resultadoValidacoes = SenhaCondutorService.ValidarEntradaManual(requisicao.Senha, requisicao.DescricaoEntrada)
+                ? null
+                : ValidarSenhaEIntervalo(requisicao, condutor);
 
-                            return VerificaCNHCondutor(condutor, permissao, bancoCliente, requisicao);
-                        }
-                        else return ERetorno.SenhaIncorreta;
-                    }
-                    else
-                    {
-                        if (!string.IsNullOrEmpty(senha))
-                        {
-                            // Validar se tem pelo menos 2 caracteres a nova senha(igual no POS)
-                            if (senha.Length >= 2)
-                            {
-                                _condutorRepository.CadastrarSenha(condutor, senha, bancoCliente);
-                                return ERetorno.EmProcesso;
-                            }
-                            else return ERetorno.SenhaMinimo2Digitos;
-                        }
-                        else return ERetorno.SenhaIncorreta; 
-                    }
-                }
-            }
+            if (resultadoValidacoes.HasValue)
+                return resultadoValidacoes.Value;
 
-            else return ERetorno.CondutorBloqueado;
+            return _cnhService.Verificar(condutor, permissaoMenuRestricao);
         }
 
-        public bool ValidaSenha(Condutor condutor, string senha, string descricaoEntrada)
+        private ERetorno? ValidarSenhaEIntervalo(ValidarCondutorRequisicao requisicao, Condutor condutor)
         {
-            if (senha == "998877" && descricaoEntrada == "MANUAL")
-                return true;
-            if (ComparaVerificandoHASH(condutor.Senha, senha))
-                return true;
-            else
-                return false;
+            if (string.IsNullOrEmpty(condutor.Senha))
+                return _senhaService.VerificarOuCadastrar(condutor, requisicao.Senha, requisicao.BancoCliente);
+
+            if (!SenhaCondutorService.Validar(condutor, requisicao.Senha))
+                return ERetorno.SenhaIncorreta;
+
+            return _intervaloService.Validar(condutor, requisicao.Veiculo, requisicao.BancoCliente);
         }
 
-        public ERetorno VerificaCNHCondutor(Condutor condutor, PermissaoXCliente permissao, string database, Requisicao requisicao)
+        public bool ValidarCondutorExiste(Condutor? condutor)
         {
-            if (permissao != null && condutor.ValidadeCNH.AddDays(condutor.ToleranciaCnhVencida) < DateTime.Today)
-            {
-                if (condutor.tipoRestricaoValidadeCnh)
-                {
-                    return ERetorno.CNHVencida;
-                }
-                else
-                {                  
-                    return ERetorno.EmProcesso;
-                }
-            }
-
-            return ERetorno.EmProcesso;
-        }
-
-        public static bool ComparaVerificandoHASH(string value, string toCompare)
-        {
-            if (string.IsNullOrEmpty(value) || string.IsNullOrEmpty(toCompare))
-                return false;
-
-            if (!IsHash(value))
-                value = GetMD5Hash(value);
-
-            if (!IsHash(toCompare))
-                toCompare = GetMD5Hash(toCompare);
-
-
-            if (value.ToLower() == toCompare.ToLower()) return true;
-            return false;
-        }
-
-        public static string GetMD5Hash(string input)
-        {
-            // step 1, calculate MD5 hash from input
-            MD5 md5 = System.Security.Cryptography.MD5.Create();
-            byte[] inputBytes = System.Text.Encoding.ASCII.GetBytes(input);
-            byte[] hash = md5.ComputeHash(inputBytes);
-
-            // step 2, convert byte array to hex string
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < hash.Length; i++)
-            {
-                sb.Append(hash[i].ToString("X2"));
-            }
-            return sb.ToString();
-        }
-
-        public static bool IsHash(string value)
-        {
-            Regex r = new Regex("[0-9a-fA-F]{32}");
-            if (r.IsMatch(value))
-                return true;
-            else
-                return false;
+            return condutor != null;
         }
     }
 }

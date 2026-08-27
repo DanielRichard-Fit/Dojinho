@@ -10,5 +10,6 @@ namespace Dojinho.Services.Interfaces.BaseCliente
     public interface IVeiculoService
     {
         void AtualizarFlagLiberaVeiculo(Veiculo veiculo, string bancoCliente);
+        bool ValidarVeiculoAbastecimento(Veiculo veiculo);
     }
 }

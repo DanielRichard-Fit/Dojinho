@@ -14,5 +14,10 @@ namespace Dojinho.Services.BaseCliente
         {
             
         }
+
+        public bool ValidarVeiculoAbastecimento(Veiculo veiculo)
+        {
+            return veiculo.tipocomb_veiculo == 4 || veiculo.liberaVeiculo != 0;
+        }
     }
 }
