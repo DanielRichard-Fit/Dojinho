@@ -57,7 +57,7 @@ namespace Dojinho.Services.BaseCliente
             return _intervaloService.Validar(condutor, requisicao.Veiculo, requisicao.BancoCliente);
         }
 
-        public bool ValidarCondutorExiste([NotNullWhen(true)] Condutor? condutor)
+        public bool ValidarCondutorExiste(Condutor? condutor)
         {
             return condutor != null;
         }
